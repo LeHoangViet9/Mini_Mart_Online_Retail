@@ -1,0 +1,78 @@
+services:
+  # Docker's logging driver runs in the Docker Engine, outside Compose DNS.
+  # Keep Fluentd on a fixed, host-routable address instead of using its service name.
+  gateway:
+    logging: &fluentd-logging
+      driver: fluentd
+      options:
+        fluentd-address: "172.30.50.10:24224"
+        fluentd-async: "true"
+        fluentd-sub-second-precision: "true"
+        tag: "minimart.{{.Name}}"
+  catalog-service:
+    logging: *fluentd-logging
+  customer-service:
+    logging: *fluentd-logging
+  order-service:
+    logging: *fluentd-logging
+  shipping-service:
+    logging: *fluentd-logging
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    mem_limit: 1g
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    networks: [logging-data]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  fluentd:
+    build:
+      context: ./fluentd
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      logging-ingest:
+        ipv4_address: 172.30.50.10
+      logging-data: {}
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.19.0
+    restart: unless-stopped
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      NODE_OPTIONS: --max-old-space-size=768
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:5601:5601"
+    # A non-internal bridge lets Docker Desktop publish this loopback-bound port.
+    networks: [logging-data, monitoring]
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+networks:
+  # Separate network for Docker Engine -> Fluentd log ingestion.
+  logging-ingest:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.50.0/24
+  # Private network for Fluentd -> Elasticsearch -> Kibana.
+  logging-data:
+    internal: true
+
+volumes:
+  elasticsearch-data: {}

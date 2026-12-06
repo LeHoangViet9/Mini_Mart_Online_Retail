@@ -25,3 +25,9 @@ scrape_configs:
       - targets: [shipping-service:8080]
         labels:
           service: shipping-service
+
+  - job_name: node-exporter
+    static_configs:
+      - targets: [node-exporter:9100]
+        labels:
+          service: host

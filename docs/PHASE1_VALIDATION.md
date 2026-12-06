@@ -90,9 +90,9 @@ Log build và log ứng dụng tại `.tools/build.log`, `.tools/build-productio
 Khi có Docker, chạy:
 
 ```sh
-docker compose -f deploy/docker-compose.yml config --quiet
-docker compose -f deploy/docker-compose.yml up -d --build
-docker compose -f deploy/docker-compose.yml ps
+docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml config --quiet
+docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml up -d --build
+docker compose --env-file deploy/.env.example -f deploy/docker-compose.yml ps
 python scripts/smoke.py
 ```
 

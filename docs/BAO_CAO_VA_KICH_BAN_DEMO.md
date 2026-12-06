@@ -1,146 +1,78 @@
-# MiniMart — Báo cáo hiện trạng và kịch bản demo
+# MiniMart — Báo cáo sự cố và kịch bản demo DA-02
 
-**Bản dự thảo theo tình trạng xác minh ngày 19/11/2026**  
-**Biến thể:** Bán lẻ trực tuyến  
-**Repository:** `LeHoangViet9/Mini_Mart_Online_Retail`  
-**Địa chỉ đang chạy:** http://54.79.162.59  
+**Phạm vi bằng chứng:** log ứng dụng của smoke test cục bộ/H2 ngày 20/11/2026, UTC. Đây không phải log Kibana hoặc log production. URL Cloudflare, dashboard có dữ liệu và EFK đang chạy chưa được xác minh; không dùng tài liệu này để tuyên bố các hạng mục đó đã hoạt động.
 
-> Bản này chỉ ghi những phần đã được chạy hoặc quan sát trực tiếp trong quá trình triển khai. Đây chưa phải bản nộp hoàn chỉnh theo đề: HTTPS/tên miền, Prometheus/Grafana và EFK/Kibana chưa được xác nhận triển khai. Không trình bày các hạng mục đó là đã hoàn tất.
+## Báo cáo sự cố
 
-## 1. Tóm tắt dự án
+### 1. Hiện tượng
 
-MiniMart là ứng dụng bán lẻ trực tuyến thu nhỏ, được xây dựng theo kiến trúc microservice. Người dùng có thể xem sản phẩm, nhập thông tin giao hàng và đặt hàng. Gateway điều phối yêu cầu tới các service nghiệp vụ. Nếu giao hàng bị từ chối do địa chỉ ngoài vùng, luồng xử lý hoàn tiền và kết thúc đơn ở trạng thái `CANCELLED`.
+Trong smoke test cục bộ, request đặt hàng ngoài vùng bị Shipping từ chối có kiểm soát. Luồng hoàn tiền hoàn tất; response của smoke test cho đơn `da21f534-6c5a-4f7a-aff9-182df4ccb13f` là `CANCELLED`, `refunded=true`, `reason=OUTSIDE_DELIVERY_ZONE`.
 
-Trọng tâm DevOps của phiên bản hiện tại là đóng gói các thành phần bằng Docker Compose, chạy ứng dụng trên EC2 Ubuntu, cung cấp giao diện web, và kiểm tra pipeline GitHub Actions.
+### 2. Mã truy vết
 
-## 2. Kiến trúc và công nghệ
+`451c413eadcf4f7489df17d204c6094b`
 
-| Thành phần | Vai trò | Công nghệ / trạng thái |
+### 3. Dòng thời gian
+
+| Timestamp UTC | Service / mức | Bằng chứng |
 |---|---|---|
-| Frontend | Trang đặt hàng; gửi yêu cầu `/api` qua Nginx | React 19, Vite 7, Nginx |
-| Gateway | Cổng API, định tuyến tới service | Spring Boot; chỉ lắng nghe nội bộ Compose |
-| Catalog service | Sản phẩm và tồn kho | Java 21, Spring Boot, JDBC |
-| Customer service | Dữ liệu khách hàng và ví | Java 21, Spring Boot, JDBC |
-| Order service | Tạo đơn và điều phối giao dịch | Java 21, Spring Boot, JDBC |
-| Shipping service | Xác nhận hoặc từ chối giao hàng | Java 21, Spring Boot, JDBC |
-| PostgreSQL | Lưu dữ liệu; tách bốn database theo service | PostgreSQL 17; các database catalog, customer, order, shipping |
-| Máy chủ | Chạy Docker Compose; thao tác quản trị qua Session Manager | EC2 `t3.small`, Ubuntu 26.04, vùng `ap-southeast-2` |
+| 04:10:13.838954700 | gateway / DEBUG | `POST "/api/orders"` |
+| 04:10:13.848956000 | order-service / INFO | `Order PENDING` |
+| 04:10:13.863949400 | catalog-service / INFO | `Inventory reserved` |
+| 04:10:13.905951400 | customer-service / INFO | `Wallet debited`, amount=50000 |
+| 04:10:13.927949700 | shipping-service / WARN | `Shipping rejected ... reason=OUTSIDE_DELIVERY_ZONE` |
+| 04:10:13.945949600 | order-service / WARN | `Order cancellation caused by shipping rejection` |
+| 04:10:13.978950100 | customer-service / INFO | `Wallet refunded` |
 
-Luồng chính: trình duyệt → Nginx frontend → gateway → order service → catalog/customer/shipping service → PostgreSQL. Các service giao tiếp qua HTTP trong mạng Docker; bốn database là các database riêng biệt. Trong cấu hình đang chạy trên EC2, frontend công khai cổng 80; gateway và các service dùng cổng 8080 nội bộ; PostgreSQL dùng cổng 5432 nội bộ.
+Hai WARN cách nhau `17.9999 ms` (xấp xỉ `18.000 ms`), tính trực tiếp từ timestamp trong log. Log của Gateway và bốn service nghiệp vụ cùng mang `trace.id` trên trong các file `.tools/smoke/*.log`; đó là log kiểm chứng local, không phải bằng chứng EFK.
 
-## 3. Triển khai và kiểm tra đã thực hiện
+### 4. Nguyên nhân gốc
 
-### 3.1. Chạy ứng dụng
+```text
+{"@timestamp":"2026-11-20T04:10:13.927949700Z","service":{"name":"shipping-service"},"log":{"level":"WARN"},"message":"Shipping rejected orderId=da21f534-6c5a-4f7a-aff9-182df4ccb13f reason=OUTSIDE_DELIVERY_ZONE","trace":{"id":"451c413eadcf4f7489df17d204c6094b"}}
+```
 
-Ứng dụng đã được chạy bằng Docker Compose trên EC2. Container PostgreSQL báo `healthy`; gateway, bốn service nghiệp vụ và frontend đều báo `Up`. Frontend được truy cập tại `http://54.79.162.59`. Các thao tác cập nhật ứng dụng được thực hiện bằng Session Manager, đăng nhập vào máy với người dùng `ubuntu`.
+Đây là điều kiện từ chối nghiệp vụ được bật trong smoke test; Shipping không ghi exception và không ghi địa chỉ khách hàng.
 
-Frontend image được build trên EC2 từ mã nguồn sau khi kéo thay đổi từ nhánh `main`. Vì vậy, cách triển khai hiện tại **chưa đáp ứng** yêu cầu của đề là máy chủ chỉ kéo image đã tag từ GHCR, không build image trên máy chủ.
+### 5. Hậu quả kéo theo
 
-### 3.2. Luồng đặt hàng nội vùng
+```text
+{"@timestamp":"2026-11-20T04:10:13.945949600Z","service":{"name":"order-service"},"log":{"level":"WARN"},"message":"Order cancellation caused by shipping rejection orderId=da21f534-6c5a-4f7a-aff9-182df4ccb13f","error":{"type":"org.springframework.web.client.HttpClientErrorException$UnprocessableEntity"},"trace":{"id":"451c413eadcf4f7489df17d204c6094b"}}
+```
 
-Đặt hàng qua giao diện công khai trả kết quả `CONFIRMED`. Ảnh chụp đã ghi nhận số tiền `25.000 đ`, `refunded: false` và một mã đơn cùng mã tra cứu. Ở lần kiểm tra API trước đó, `GET /api/products/1` trả `HTTP 200`; lệnh tạo đơn cũng trả `HTTP 200`.
+Order nhận HTTP 422 từ Shipping, ghi WARN có `error.type`, yêu cầu Customer hoàn ví rồi lưu trạng thái `CANCELLED`. Log `Wallet refunded` và response smoke test xác nhận khoản hoàn thành công trong lần chạy cục bộ này.
 
-### 3.3. Luồng từ chối giao hàng ngoài vùng
+### 6. Kết luận
 
-Shipping service có cờ kiểm thử `rejectOutsideZone`, bật/tắt được bằng `PUT /api/shipping/rejection`. Khi bật cờ và đặt đơn ngoài vùng qua giao diện công khai, kết quả quan sát được là `CANCELLED`, `refunded: true`, lý do `OUTSIDE_DELIVERY_ZONE`.
+Đây là từ chối nghiệp vụ có kiểm soát, không phải lỗi hạ tầng. Bằng chứng trên được trích từ log local H2 hiện có và đủ để đối chiếu mã truy vết/timing ở mức ứng dụng. Báo cáo nộp cuối vẫn cần tái tạo sự cố trên stack đang chạy, xác nhận cùng trace trong Kibana và chụp ảnh thật theo yêu cầu DA-02; không có timestamp production hay ảnh chụp nào được tạo giả.
 
-Một kết quả đã ghi nhận:
+## Đối chiếu yêu cầu DA-02
 
-- Mã đơn: `63ebd530-2a7f-49f9-abdb-9b798ece7c51`
-- Trace ID trả trên giao diện: `06d296b72f9f44c6954f06835d6cf226`
-- Trạng thái: `CANCELLED`
-- Hoàn tiền: `true`
-- Lý do: `OUTSIDE_DELIVERY_ZONE`
+| Yêu cầu | Trạng thái trong repository | Còn cần xác minh |
+|---|---|---|
+| Dockerfile từng service và Compose | Đã có cấu hình; production Compose chỉ tham chiếu GHCR, không có `build:` | Không chạy Docker theo yêu cầu hiện tại; cần `config`, pull và `ps` trên môi trường được phép |
+| Bốn service, bốn database, một gateway | Đã có trong source/schema/Compose; tài liệu validation cũ ghi nhận kiểm tra quyền DB | Dựng lại trên môi trường hiện tại nếu cần bằng chứng mới |
+| CI build/test | Workflow đã cấu hình | Actions xanh của commit mới nhất |
+| GHCR tag commit 7 ký tự | Workflow đã sửa để xuất bản 6 image ứng dụng, PostgreSQL mirror và Fluentd image, tag ngắn và `latest` | GitHub Actions/Packages sau lần push được cho phép |
+| Production image, server Ubuntu/SSH | Compose production chỉ dùng image GHCR; không có build | GHCR pull, OS, người dùng quản trị, SSH và cấu hình máy chủ |
+| Nginx và HTTPS Cloudflare | Nginx và hướng dẫn Quick Tunnel đã có; chưa có URL Cloudflare cấu hình trong repo | Chạy tunnel, xác minh URL HTTPS công khai và chứng chỉ |
+| Prometheus | Scrape 5 ứng dụng và node-exporter đã cấu hình | Targets thật ở trạng thái UP |
+| Grafana tối thiểu 6 panel | Có 7 panel; có rate, gauge, p95/p99 histogram, tài nguyên host và mô tả câu hỏi vận hành; có production overlay không build | Dashboard có sample thật; node-exporter phản ánh Linux host |
+| ECS/EFK/trace bốn service | Source, overlay và pin phiên bản đã có; log local xác nhận một trace đi qua gateway + bốn service | Dựng EFK, data view/Kibana, truy vấn lại cùng trace trên stack đang chạy |
+| Sơ đồ, báo cáo, README cá nhân | Có `docs/ARCHITECTURE.md`, báo cáo này và bảng phân công cá nhân trong README | Điền họ tên/MSSV; bổ sung ảnh/video thật sau khi xác minh |
+| Video theo thứ tự đề bài | Có kịch bản dưới đây | Tự quay 7–10 phút sau khi các bước runtime có thể trình diễn |
 
-Sau phần demo, phải đặt lại `rejectOutsideZone=false` và xác nhận API trả về giá trị `false`.
+## Kịch bản quay video 7–10 phút
 
-## 4. CI và mã nguồn
-
-Repository có workflow **MiniMart CI and GHCR**. Lần chạy mới nhất được quan sát trên GitHub Actions là commit `eb82f94` (`feat: add MiniMart frontend`), dấu trạng thái xanh, thời lượng khoảng 1 phút 55 giây. Đây là bằng chứng pipeline chạy thành công cho commit đó.
-
-Cần kiểm tra thêm trang Packages của GitHub để xác nhận đủ image, quyền truy cập package, và tag bảy ký tự đầu của commit. Ảnh Actions xanh một mình chưa chứng minh toàn bộ image/tag đã đúng theo yêu cầu đề.
-
-## 5. Báo cáo sự cố nghiệp vụ — bản dự thảo
-
-Đề yêu cầu báo cáo sự cố một trang dựa trên log tập trung, gồm sáu mục. Hiện có response của API và trace ID trên giao diện nhưng chưa có bằng chứng Kibana/log JSON cho từng service. Vì vậy, phần dưới đây là phân tích từ response quan sát được, **chưa thay thế báo cáo điều tra EFK hoàn chỉnh**.
-
-### 5.1. Hiện tượng
-
-Người dùng đặt đơn với khu vực giao hàng ngoài vùng. Giao diện nhận phản hồi thành công về mặt xử lý yêu cầu nhưng đơn hàng ở trạng thái `CANCELLED`; số tiền được hoàn lại (`refunded: true`).
-
-### 5.2. Mã truy vết
-
-`06d296b72f9f44c6954f06835d6cf226` (hiển thị trên giao diện kết quả đơn).
-
-### 5.3. Dòng thời gian
-
-| Mốc | Thành phần | Sự kiện | Thời gian / độ trễ |
-|---|---|---|---|
-| T0 | Người vận hành | Bật `rejectOutsideZone=true` | Timestamp chi tiết chưa được lưu |
-| T1 | Shipping service | Từ chối vùng giao hàng; kết quả được phản ánh bằng `OUTSIDE_DELIVERY_ZONE` | Chưa có log service để xác định timestamp |
-| T2 | Order service / API | Trả đơn `CANCELLED`, `refunded=true` | Chưa đo được chênh lệch mili giây |
-
-### 5.4. Nguyên nhân gốc
-
-Nguyên nhân theo kết quả nghiệp vụ là điều kiện từ chối có kiểm soát ở shipping service: địa chỉ nằm ngoài vùng giao hàng. API trả `OUTSIDE_DELIVERY_ZONE`. Kết luận này dựa trên response hiển thị, chưa được xác nhận bằng dòng `WARN` đầu tiên trong log của shipping service.
-
-### 5.5. Hậu quả kéo theo
-
-Order service kết thúc đơn ở trạng thái `CANCELLED` và hoàn tiền. Giao diện cho thấy `refunded: true`. Hiện chưa có log liên service để chứng minh thứ tự sự kiện, ngoại lệ tại order service, hoặc trace ID giống nhau trong log của bốn service.
-
-### 5.6. Kết luận
-
-Đây là **từ chối nghiệp vụ có kiểm soát**, không phải lỗi hạ tầng theo response quan sát được. Để đáp ứng đúng đề, cần bổ sung log JSON chuẩn ECS, EFK/Kibana, log `WARN` ở shipping và order cùng `trace.id`, timestamp và độ trễ mili giây. Không tự điền timestamp hoặc độ trễ khi chưa có log.
-
-## 6. Đối chiếu yêu cầu đồ án
-
-| Yêu cầu | Hiện trạng đã xác minh |
-|---|---|
-| Dockerfile và Docker Compose | Đã có Dockerfile cho ứng dụng; Compose chạy các container. Cần kiểm tra lại dựng sạch từ repo để chốt bằng chứng. |
-| Bốn service và bốn database | Có bốn service nghiệp vụ và bốn database riêng; đã kiểm tra quyền DB trong quá trình làm đồ án. |
-| CI GitHub Actions | Workflow mới nhất trên `main` đã xanh ở commit `eb82f94`. |
-| Image/tag GHCR theo commit | Workflow có tên CI and GHCR; cần kiểm tra Packages và tag cụ thể trước khi khẳng định đạt. |
-| Máy chủ theo đề | Có EC2 và truy cập Session Manager; hiện là Ubuntu 26.04, `t3.small`, 20 GiB. Đề ghi Ubuntu 24.04, máy chủ quản trị riêng và SSH khóa; hiện chưa có bằng chứng đáp ứng các điều kiện này. |
-| Nginx + tên miền + HTTPS | Nginx frontend đang phục vụ HTTP trên IP công khai. Chưa có tên miền hoặc chứng chỉ HTTPS. |
-| Prometheus | Chưa có bằng chứng Prometheus scrape đủ bốn actuator endpoint. |
-| Grafana | Chưa có dashboard sáu biểu đồ. |
-| ECS JSON + EFK/Kibana + trace xuyên service | Chưa có bằng chứng log tập trung hoặc truy vấn trace ID qua các service. |
-| Video demo 7–10 phút | Có thể quay demo chức năng hiện có, nhưng chưa đáp ứng đủ các bước bắt buộc Grafana, Kibana và sửa code/push để CI chạy trực tiếp trong video. |
-
-**Kết luận về mức độ hoàn thành:** đã có ứng dụng web/API chạy công khai qua HTTP, hai kịch bản nghiệp vụ đã xác minh và CI xanh. Đồ án chưa đạt đầy đủ phạm vi bắt buộc; các mục HTTPS, giám sát, log tập trung/truy vết và triển khai bằng image GHCR cần làm tiếp trước khi coi là bản nộp cuối.
-
-## 7. Kịch bản demo hiện trạng (khoảng 7 phút)
-
-> Kịch bản này chỉ trình bày chức năng đã xác minh. Đề yêu cầu video 7–10 phút có HTTPS, Grafana, Kibana và thao tác sửa mã/push để CI chạy. Các phần đó chưa có trong môi trường hiện tại; không giả vờ trình diễn chúng. Muốn nộp đúng rubric, cần hoàn thiện các mục còn thiếu trong bảng ở trên trước khi quay video cuối.
-
-### Chuẩn bị trước khi quay
-
-- Mở sẵn GitHub Actions ở lần chạy xanh `eb82f94`.
-- Mở `http://54.79.162.59` trên trình duyệt.
-- Mở Session Manager vào EC2 với shell người dùng `ubuntu`.
-- Kiểm tra container: `sudo docker compose --env-file deploy/.env -f deploy/docker-compose.yml ps`.
-- Đảm bảo `rejectOutsideZone=false` trước khi quay.
-- Không để lộ nội dung `deploy/.env`, mật khẩu database hoặc access key trên video.
+Chỉ quay sau khi chuẩn bị môi trường test, URL Cloudflare HTTPS, Prometheus/Grafana và EFK/Kibana hoạt động. Dùng một đơn test; không để lộ `.env`, mật khẩu hoặc token. Trình bày đúng thứ tự bắt buộc:
 
 | Thời gian | Thao tác và lời dẫn |
 |---|---|
-| 0:00–0:40 | Giới thiệu MiniMart là hệ thống bán hàng nhỏ gồm frontend, gateway, bốn service và PostgreSQL; mục tiêu demo là kiểm tra triển khai và luồng xử lý đơn. |
-| 0:40–1:25 | Mở GitHub Actions, chỉ vào workflow MiniMart CI and GHCR, commit `eb82f94` và dấu xanh. Nói rõ đây là CI xanh; việc cập nhật EC2 hiện vẫn chạy thủ công qua Session Manager. |
-| 1:25–2:10 | Trên EC2, chạy `docker compose ps`, chỉ ra frontend, gateway, bốn service và PostgreSQL đang chạy. Không mở hoặc đọc file `.env`. |
-| 2:10–3:20 | Mở trang MiniMart qua HTTP IP. Chọn nội vùng, đặt đơn. Chỉ ra trạng thái `CONFIRMED`, số tiền, mã đơn và mã tra cứu. Ghi chú đây là HTTP, chưa phải HTTPS. |
-| 3:20–4:00 | Trong Session Manager bật điều kiện thử: `curl -i -X PUT http://localhost/api/shipping/rejection -H 'Content-Type: application/json' -d '{"rejectOutsideZone":true}'`. Chỉ tiếp tục khi response cho biết `true`. |
-| 4:00–5:15 | Quay lại giao diện, chọn ngoài vùng và đặt đơn. Chỉ ra `CANCELLED`, `refunded: true`, `OUTSIDE_DELIVERY_ZONE` và trace ID. Giải thích trace ID mới chỉ được hiển thị ở response; chưa chứng minh log EFK xuyên service. |
-| 5:15–5:45 | Quay lại Session Manager và khôi phục hoạt động bình thường: `curl -i -X PUT http://localhost/api/shipping/rejection -H 'Content-Type: application/json' -d '{"rejectOutsideZone":false}'`. Xác nhận response `false`. |
-| 5:45–6:35 | Tóm tắt kiến trúc, cách frontend chuyển `/api` qua Nginx tới gateway và kết quả hai kịch bản. Nêu trung thực các hạng mục còn thiếu: HTTPS, Prometheus/Grafana, EFK/Kibana, deploy từ GHCR. |
-| 6:35–7:00 | Kết luận: CI đã xanh và ứng dụng chạy trên EC2; đây là demo hiện trạng, chưa phải video đáp ứng đầy đủ rubric. |
+| 0:00–1:20 | Mở URL HTTPS Cloudflare thật. Giới thiệu ngắn MiniMart, đặt một đơn nội vùng và chỉ ra `CONFIRMED`; giữ lại order ID/trace ID để tra cứu. |
+| 1:20–2:40 | Bật điều kiện từ chối trên môi trường test, đặt một đơn OUTSIDE; chỉ ra `CANCELLED`, hoàn tiền và trace ID. Khôi phục cờ từ chối sau thử nghiệm. |
+| 2:40–4:00 | Mở Grafana. Chỉ ra request rate thay đổi sau thao tác, p95/p99 histogram, tỷ lệ lỗi, JVM và tài nguyên host; chỉ dùng số đang hiển thị thực tế. |
+| 4:00–6:20 | Mở Kibana, lọc trace ID của đơn vừa hủy, sắp xếp tăng dần theo thời gian. Mở document để chỉ `service.name`, `log.level`, `trace.id`, `error.type`; xác định WARN Shipping là nguyên nhân, WARN Order là hậu quả và đọc độ trễ từ timestamp thật. |
+| 6:20–8:40 | Sửa một dòng chữ an toàn trong mã nguồn/tài liệu, đẩy commit theo quy trình được cho phép, mở GitHub Actions và chờ CI chạy. Không sửa cấu hình bí mật; không tuyên bố CI xanh trước khi kết quả hoàn tất. |
+| 8:40–9:00 | Tóm tắt hai luồng đặt hàng và chuỗi truy vết; kết thúc bằng các bằng chứng vừa quan sát. |
 
-## 8. Việc cần hoàn tất trước khi nộp cuối
-
-1. Chuyển triển khai EC2 sang kéo image từ GHCR theo tag commit; không build trên EC2.
-2. Đáp ứng cấu hình máy chủ theo đúng đề hoặc xin xác nhận giảng viên về Ubuntu 26.04/EC2 hiện tại.
-3. Gắn tên miền thật và cấu hình Nginx + Let's Encrypt để có HTTPS hợp lệ.
-4. Thêm Prometheus scrape actuator của bốn service và Grafana dashboard đủ sáu biểu đồ.
-5. Thêm log JSON chuẩn ECS, collector/Elasticsearch/Kibana; truy vấn một trace ID thấy log tối thiểu ba service, theo đề là đủ bốn.
-6. Dựng lại báo cáo sự cố bằng timestamp/log thật; tính độ trễ mili giây giữa WARN ở shipping và hậu quả ở order.
-7. Xác minh bốn image GHCR và tag bảy ký tự đầu của commit.
-8. Hoàn thiện README, phân công thành viên, sơ đồ kiến trúc và video demo đủ năm bước theo đề.
+Nếu một hạng mục chưa có dữ liệu hoặc chưa chạy, dừng ở mức giải thích cấu hình và ghi rõ chưa xác minh; không dựng ảnh chụp hoặc số liệu thay thế.
