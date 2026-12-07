@@ -6,11 +6,11 @@
 
 ### 1. Hiện tượng
 
-Trong smoke test cục bộ, request đặt hàng ngoài vùng bị Shipping từ chối có kiểm soát. Luồng hoàn tiền hoàn tất; response của smoke test cho đơn `da21f534-6c5a-4f7a-aff9-182df4ccb13f` là `CANCELLED`, `refunded=true`, `reason=OUTSIDE_DELIVERY_ZONE`.
+Trong smoke test cục bộ, request đặt hàng ngoài vùng bị Shipping từ chối có kiểm soát. Luồng hoàn tiền hoàn tất; response của smoke test cho đơn `<REDACTED_ORDER_ID>` là `CANCELLED`, `refunded=true`, `reason=OUTSIDE_DELIVERY_ZONE`.
 
 ### 2. Mã truy vết
 
-`451c413eadcf4f7489df17d204c6094b`
+`<REDACTED_TRACE_ID>`
 
 ### 3. Dòng thời gian
 
@@ -29,7 +29,7 @@ Hai WARN cách nhau `17.9999 ms` (xấp xỉ `18.000 ms`), tính trực tiếp t
 ### 4. Nguyên nhân gốc
 
 ```text
-{"@timestamp":"2026-11-20T04:10:13.927949700Z","service":{"name":"shipping-service"},"log":{"level":"WARN"},"message":"Shipping rejected orderId=da21f534-6c5a-4f7a-aff9-182df4ccb13f reason=OUTSIDE_DELIVERY_ZONE","trace":{"id":"451c413eadcf4f7489df17d204c6094b"}}
+{"@timestamp":"2026-11-20T04:10:13.927949700Z","service":{"name":"shipping-service"},"log":{"level":"WARN"},"message":"Shipping rejected orderId=<REDACTED_ORDER_ID> reason=OUTSIDE_DELIVERY_ZONE","trace":{"id":"<REDACTED_TRACE_ID>"}}
 ```
 
 Đây là điều kiện từ chối nghiệp vụ được bật trong smoke test; Shipping không ghi exception và không ghi địa chỉ khách hàng.
@@ -37,7 +37,7 @@ Hai WARN cách nhau `17.9999 ms` (xấp xỉ `18.000 ms`), tính trực tiếp t
 ### 5. Hậu quả kéo theo
 
 ```text
-{"@timestamp":"2026-11-20T04:10:13.945949600Z","service":{"name":"order-service"},"log":{"level":"WARN"},"message":"Order cancellation caused by shipping rejection orderId=da21f534-6c5a-4f7a-aff9-182df4ccb13f","error":{"type":"org.springframework.web.client.HttpClientErrorException$UnprocessableEntity"},"trace":{"id":"451c413eadcf4f7489df17d204c6094b"}}
+{"@timestamp":"2026-11-20T04:10:13.945949600Z","service":{"name":"order-service"},"log":{"level":"WARN"},"message":"Order cancellation caused by shipping rejection orderId=<REDACTED_ORDER_ID>","error":{"type":"org.springframework.web.client.HttpClientErrorException$UnprocessableEntity"},"trace":{"id":"<REDACTED_TRACE_ID>"}}
 ```
 
 Order nhận HTTP 422 từ Shipping, ghi WARN có `error.type`, yêu cầu Customer hoàn ví rồi lưu trạng thái `CANCELLED`. Log `Wallet refunded` và response smoke test xác nhận khoản hoàn thành công trong lần chạy cục bộ này.

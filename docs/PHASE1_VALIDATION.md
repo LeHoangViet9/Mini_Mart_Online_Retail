@@ -46,7 +46,7 @@ git diff --check -- .
 
 ```json
 {
-  "id": "14e0989a-6126-4457-ae4b-614a21a260c9",
+  "id": "<REDACTED_TEST_ID_1>",
   "status": "CONFIRMED",
   "amount": 50000,
   "refunded": false,
@@ -57,7 +57,7 @@ git diff --check -- .
 
 ```json
 {
-  "id": "f5f55fdf-9552-4dc7-96c9-60f111d06184",
+  "id": "<REDACTED_TEST_ID_2>",
   "status": "CANCELLED",
   "amount": 50000,
   "refunded": true,
