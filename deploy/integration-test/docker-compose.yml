@@ -1,0 +1,94 @@
+name: minimart-itest
+
+x-test-service: &test-service
+  restart: unless-stopped
+  networks: [backend]
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17.7-alpine
+    container_name: minimart-itest-postgres
+    environment:
+      POSTGRES_USER: minimart_itest_admin
+      POSTGRES_DB: minimart_itest_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a Test-only POSTGRES_PASSWORD in deploy/integration-test/.env}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Set a Test-only CATALOG_DB_PASSWORD in deploy/integration-test/.env}
+      CUSTOMER_DB_PASSWORD: ${CUSTOMER_DB_PASSWORD:?Set a Test-only CUSTOMER_DB_PASSWORD in deploy/integration-test/.env}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?Set a Test-only ORDER_DB_PASSWORD in deploy/integration-test/.env}
+      SHIPPING_DB_PASSWORD: ${SHIPPING_DB_PASSWORD:?Set a Test-only SHIPPING_DB_PASSWORD in deploy/integration-test/.env}
+    volumes:
+      - itest-postgres-data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U minimart_itest_admin -d minimart_itest_admin && test -f /var/lib/postgresql/data/PG_VERSION']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  catalog-service:
+    <<: *test-service
+    container_name: minimart-itest-catalog-service
+    build: {context: ../.., dockerfile: services/catalog-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_itest_catalog_db
+      DB_USER: catalog
+      DB_PASSWORD: ${CATALOG_DB_PASSWORD:?Set a Test-only CATALOG_DB_PASSWORD in deploy/integration-test/.env}
+
+  customer-service:
+    <<: *test-service
+    container_name: minimart-itest-customer-service
+    build: {context: ../.., dockerfile: services/customer-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_itest_customer_db
+      DB_USER: customer
+      DB_PASSWORD: ${CUSTOMER_DB_PASSWORD:?Set a Test-only CUSTOMER_DB_PASSWORD in deploy/integration-test/.env}
+
+  order-service:
+    <<: *test-service
+    container_name: minimart-itest-order-service
+    build: {context: ../.., dockerfile: services/order-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_itest_order_db
+      DB_USER: orders
+      DB_PASSWORD: ${ORDER_DB_PASSWORD:?Set a Test-only ORDER_DB_PASSWORD in deploy/integration-test/.env}
+
+  shipping-service:
+    <<: *test-service
+    container_name: minimart-itest-shipping-service
+    build: {context: ../.., dockerfile: services/shipping-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_itest_shipping_db
+      DB_USER: shipping
+      DB_PASSWORD: ${SHIPPING_DB_PASSWORD:?Set a Test-only SHIPPING_DB_PASSWORD in deploy/integration-test/.env}
+
+  gateway:
+    container_name: minimart-itest-gateway
+    build: {context: ../.., dockerfile: services/gateway/Dockerfile}
+    restart: unless-stopped
+    networks: [edge, backend]
+    depends_on: [catalog-service, customer-service, order-service, shipping-service]
+
+  frontend:
+    container_name: minimart-itest-frontend
+    build: {context: ../../frontend, dockerfile: Dockerfile}
+    restart: unless-stopped
+    ports: ['127.0.0.1:${ITEST_HTTP_PORT:-18080}:80']
+    environment:
+      API_URL: http://gateway:8080
+    networks: [edge]
+    depends_on: [gateway]
+
+networks:
+  edge:
+    name: minimart-itest-edge
+  backend:
+    name: minimart-itest-backend
+    internal: true
+
+volumes:
+  itest-postgres-data:
+    name: minimart-itest-postgres-data

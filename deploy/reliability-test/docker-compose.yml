@@ -1,0 +1,127 @@
+name: minimart-reliability
+
+x-reliability-service: &reliability-service
+  restart: unless-stopped
+  networks: [backend]
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17.7-alpine
+    container_name: minimart-reliability-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rel_admin
+      POSTGRES_DB: minimart_rel_admin
+      POSTGRES_PASSWORD: ${RELIABILITY_POSTGRES_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+      REL_CATALOG_DB_PASSWORD: ${REL_CATALOG_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+      REL_CUSTOMER_DB_PASSWORD: ${REL_CUSTOMER_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+      REL_ORDER_DB_PASSWORD: ${REL_ORDER_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+      REL_SHIPPING_DB_PASSWORD: ${REL_SHIPPING_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+    volumes:
+      - reliability-postgres-data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U rel_admin -d minimart_rel_admin && test -f /var/lib/postgresql/data/PG_VERSION']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  catalog-service:
+    <<: *reliability-service
+    container_name: minimart-reliability-catalog-service
+    build: {context: ../.., dockerfile: services/catalog-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_rel_catalog_db
+      DB_USER: rel_catalog
+      DB_PASSWORD: ${REL_CATALOG_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+
+  customer-service:
+    <<: *reliability-service
+    container_name: minimart-reliability-customer-service
+    build: {context: ../.., dockerfile: services/customer-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_rel_customer_db
+      DB_USER: rel_customer
+      DB_PASSWORD: ${REL_CUSTOMER_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+
+  order-service:
+    <<: *reliability-service
+    container_name: minimart-reliability-order-service
+    build: {context: ../.., dockerfile: services/order-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_rel_order_db
+      DB_USER: rel_orders
+      DB_PASSWORD: ${REL_ORDER_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+      CATALOG_URL: http://fault-proxy:8081
+      CUSTOMER_URL: http://fault-proxy:8082
+      SHIPPING_URL: http://fault-proxy:8083
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fault-proxy:
+        condition: service_healthy
+
+  shipping-service:
+    <<: *reliability-service
+    container_name: minimart-reliability-shipping-service
+    build: {context: ../.., dockerfile: services/shipping-service/Dockerfile}
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/minimart_rel_shipping_db
+      DB_USER: rel_shipping
+      DB_PASSWORD: ${REL_SHIPPING_DB_PASSWORD:?Set a Reliability-only secret in deploy/reliability-test/.env}
+
+  fault-proxy:
+    container_name: minimart-reliability-fault-proxy
+    build: {context: ./fault-proxy, dockerfile: Dockerfile}
+    restart: unless-stopped
+    environment:
+      CATALOG_UPSTREAM: http://catalog-service:8080
+      CUSTOMER_UPSTREAM: http://customer-service:8080
+      SHIPPING_UPSTREAM: http://shipping-service:8080
+      ORDER_UPSTREAM: http://order-service:8080
+      FAULT_PROXY_CONTROL_TOKEN: ${FAULT_PROXY_CONTROL_TOKEN:?Set a Reliability-only token in deploy/reliability-test/.env}
+      FAULT_PROXY_DEFAULT_FAULTS: "off"
+    expose: ["8081", "8082", "8083", "8084"]
+    networks: [backend]
+    healthcheck:
+      test: [CMD, python, /app/healthcheck.py]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  gateway:
+    container_name: minimart-reliability-gateway
+    build: {context: ../.., dockerfile: services/gateway/Dockerfile}
+    restart: unless-stopped
+    environment:
+      CATALOG_URL: http://catalog-service:8080
+      CUSTOMER_URL: http://customer-service:8080
+      ORDER_URL: http://fault-proxy:8084
+      SHIPPING_URL: http://shipping-service:8080
+    networks: [edge, backend]
+    depends_on: [catalog-service, customer-service, order-service, shipping-service, fault-proxy]
+
+  frontend:
+    container_name: minimart-reliability-frontend
+    build: {context: ../../frontend, dockerfile: Dockerfile}
+    restart: unless-stopped
+    ports: ["127.0.0.1:28080:80"]
+    environment:
+      API_URL: http://gateway:8080
+    networks: [edge]
+    depends_on: [gateway]
+
+networks:
+  edge:
+    name: minimart-reliability-edge
+  backend:
+    name: minimart-reliability-backend
+    internal: true
+
+volumes:
+  reliability-postgres-data:
+    name: minimart-reliability-postgres-data
