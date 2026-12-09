@@ -1,5 +1,56 @@
 # MiniMart — Báo cáo sự cố và kịch bản demo DA-02
 
+## Sơ đồ kiến trúc tổng thể
+
+```mermaid
+flowchart TB
+    subgraph access["1. User Access"]
+        U[User] --> CF[Cloudflare Quick Tunnel<br/>cloudflared trên EC2]
+    end
+    subgraph app["2. Application"]
+        FE[React / Vite<br/>Nginx] -->|/api| GW[Spring Boot API Gateway]
+    end
+    subgraph services["3. Business Microservices"]
+        direction TB
+        CAT[Catalog Service]
+        CUS[Customer Service]
+        ORD[Order Service]
+        SHIP[Shipping Service]
+        ORD -->|reserve / release| CAT
+        ORD -->|debit / refund| CUS
+        ORD -->|create shipment| SHIP
+    end
+    subgraph data["4. Database"]
+        PG[(PostgreSQL<br/>4 logical databases)]
+    end
+    CF -->|HTTP to 127.0.0.1:8080| FE
+    GW --> CAT
+    GW --> CUS
+    GW --> ORD
+    GW --> SHIP
+    CAT -->|catalog DB| PG
+    CUS -->|customer DB| PG
+    ORD -->|order DB| PG
+    SHIP -->|shipping DB| PG
+```
+
+```mermaid
+flowchart TB
+    subgraph monitoring["5. Monitoring — configured"]
+        direction TB
+        APP[Gateway + 4 microservices] -->|/actuator/prometheus| PROM[Prometheus]
+        NODE[Node Exporter] -->|host metrics| PROM
+        PROM -->|PromQL| GRAF[Grafana]
+    end
+    subgraph logging["6. Centralized Logging — configured, not active on Production"]
+        APPLOG[5 apps<br/>ECS JSON stdout] -.->|Docker Fluentd logging driver| FLUENT[Fluentd]
+        FLUENT -->|parse ECS, index| ES[(Elasticsearch)]
+        KIB[Kibana] -->|search| ES
+    end
+```
+
+`trace.id` là correlation ID được ghi vào ECS logs để đối chiếu log giữa các service, không phải OpenTelemetry distributed tracing. Cấu hình EFK tồn tại trong Compose nhưng hiện chưa chạy trên Production. Chi tiết và trạng thái từng thành phần: [sơ đồ kiến trúc](architecture/ARCHITECTURE.md), [Monitoring](MONITORING.md), [Logging / EFK](LOGGING.md).
+
 **Phạm vi bằng chứng:** log ứng dụng của smoke test cục bộ/H2 ngày 20/11/2026, UTC. Đây không phải log Kibana hoặc log production. URL Cloudflare, dashboard có dữ liệu và EFK đang chạy chưa được xác minh; không dùng tài liệu này để tuyên bố các hạng mục đó đã hoạt động.
 
 ## Báo cáo sự cố
@@ -64,15 +115,15 @@ Order nhận HTTP 422 từ Shipping, ghi WARN có `error.type`, yêu cầu Custo
 
 ## Kịch bản quay video 7–10 phút
 
-Chỉ quay sau khi chuẩn bị môi trường test, URL Cloudflare HTTPS, Prometheus/Grafana và EFK/Kibana hoạt động. Dùng một đơn test; không để lộ `.env`, mật khẩu hoặc token. Trình bày đúng thứ tự bắt buộc:
+Đây là kịch bản mục tiêu cho môi trường test riêng. Chỉ trình bày URL HTTPS, dữ liệu dashboard hoặc kết quả Kibana khi chúng đang hoạt động và được quan sát trực tiếp; EFK hiện chưa chạy trên Production. Dùng dữ liệu test, không để lộ `.env`, mật khẩu hoặc token. Nếu EFK chưa sẵn sàng, giới thiệu overlay và trạng thái chưa triển khai thay cho bước truy vấn Kibana.
 
 | Thời gian | Thao tác và lời dẫn |
 |---|---|
 | 0:00–1:20 | Mở URL HTTPS Cloudflare thật. Giới thiệu ngắn MiniMart, đặt một đơn nội vùng và chỉ ra `CONFIRMED`; giữ lại order ID/trace ID để tra cứu. |
 | 1:20–2:40 | Bật điều kiện từ chối trên môi trường test, đặt một đơn OUTSIDE; chỉ ra `CANCELLED`, hoàn tiền và trace ID. Khôi phục cờ từ chối sau thử nghiệm. |
 | 2:40–4:00 | Mở Grafana. Chỉ ra request rate thay đổi sau thao tác, p95/p99 histogram, tỷ lệ lỗi, JVM và tài nguyên host; chỉ dùng số đang hiển thị thực tế. |
-| 4:00–6:20 | Mở Kibana, lọc trace ID của đơn vừa hủy, sắp xếp tăng dần theo thời gian. Mở document để chỉ `service.name`, `log.level`, `trace.id`, `error.type`; xác định WARN Shipping là nguyên nhân, WARN Order là hậu quả và đọc độ trễ từ timestamp thật. |
-| 6:20–8:40 | Sửa một dòng chữ an toàn trong mã nguồn/tài liệu, đẩy commit theo quy trình được cho phép, mở GitHub Actions và chờ CI chạy. Không sửa cấu hình bí mật; không tuyên bố CI xanh trước khi kết quả hoàn tất. |
+| 4:00–6:20 | Nếu EFK đang chạy trong môi trường test, mở Kibana, lọc trace ID của đơn vừa hủy và chỉ các trường log cùng timestamp thật. Nếu chưa chạy, trình bày overlay/cấu hình và trạng thái chưa triển khai; không mô phỏng kết quả Kibana. |
+| 6:20–8:40 | Mở workflow GitHub Actions và giải thích bước verify/publish. Chỉ thực hiện push nếu đó là một phần của buổi demo đã được lên kế hoạch; không tuyên bố CI xanh trước khi kết quả hoàn tất. |
 | 8:40–9:00 | Tóm tắt hai luồng đặt hàng và chuỗi truy vết; kết thúc bằng các bằng chứng vừa quan sát. |
 
 Nếu một hạng mục chưa có dữ liệu hoặc chưa chạy, dừng ở mức giải thích cấu hình và ghi rõ chưa xác minh; không dựng ảnh chụp hoặc số liệu thay thế.

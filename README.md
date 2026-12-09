@@ -1,6 +1,6 @@
 # MiniMart Online Retail
 
-Hệ thống bán hàng trực tuyến thu nhỏ theo kiến trúc Microservices, triển khai hoàn chỉnh quy trình DevOps: đóng gói Docker, CI/CD GitHub Actions, GHCR, Blue-Green Migration lên AWS EC2, Cloudflare Quick Tunnel HTTPS, giám sát Prometheus/Grafana và log chuẩn ECS JSON truy vết bằng `trace.id`.
+Hệ thống bán hàng trực tuyến thu nhỏ theo kiến trúc microservices, đóng gói Docker và triển khai qua GitHub Actions/GHCR lên AWS EC2. Cloudflare Quick Tunnel cung cấp HTTPS; Prometheus/Grafana thu thập metrics. Ứng dụng ghi ECS JSON với `trace.id` dùng để correlation log; EFK được cấu hình nhưng chưa chạy trên Production.
 
 - **Public HTTPS URL (Cloudflare Quick Tunnel):** `<CLOUDFLARE_TUNNEL_URL>`
 - **Production EC2:** `<EC2_PUBLIC_IP>` (`Ubuntu 24.04 LTS`, `t3.small`, 2 vCPU, 2 GiB RAM, 2 GiB Swap)
@@ -20,61 +20,14 @@ Hệ thống bán hàng trực tuyến thu nhỏ theo kiến trúc Microservices
 
 ## System Architecture
 
-Chi tiết đầy đủ xem tại [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md).
-
-```mermaid
-flowchart LR
-    User["Internet / User Browser"] -->|"HTTPS (<CLOUDFLARE_TUNNEL_URL>)"| CF["Cloudflare Quick Tunnel"]
-
-    subgraph ec2["AWS EC2 Production (Loopback & Internal Only)"]
-        CF -->|"HTTP 127.0.0.1:8080"| Frontend["Nginx Frontend"]
-        subgraph edge["minimart_edge"]
-            Frontend -->|"/api/**"| Gateway["API Gateway (:8080)"]
-        end
-        subgraph backend["minimart_backend (internal: true)"]
-            Gateway -->|"X-Trace-Id"| Catalog["Catalog Service"]
-            Gateway -->|"X-Trace-Id"| Customer["Customer Service"]
-            Gateway -->|"X-Trace-Id"| Order["Order Service"]
-            Gateway -->|"X-Trace-Id"| Shipping["Shipping Service"]
-            Order -->|"Reserve/Release"| Catalog
-            Order -->|"Debit/Refund"| Customer
-            Order -->|"Create Shipment"| Shipping
-            PG[("PostgreSQL 17.7")]
-            Catalog --- DB1[("minimart_catalog_db")]
-            Customer --- DB2[("minimart_customer_db")]
-            Order --- DB3[("minimart_order_db")]
-            Shipping --- DB4[("minimart_shipping_db")]
-            PG --- DB1
-            PG --- DB2
-            PG --- DB3
-            PG --- DB4
-        end
-        subgraph monitoring["minimart_monitoring (Active - SSH Tunnel)"]
-            Prom["Prometheus (127.0.0.1:9090)"]
-            Graf["Grafana (127.0.0.1:3000)"]
-            NodeExp["Node Exporter (:9100)"]
-            Graf --> Prom
-            Prom --> NodeExp
-        end
-        Prom -->|"/actuator/prometheus"| Gateway
-        Prom -->|"/actuator/prometheus"| Catalog
-        Prom -->|"/actuator/prometheus"| Customer
-        Prom -->|"/actuator/prometheus"| Order
-        Prom -->|"/actuator/prometheus"| Shipping
-        subgraph logging["EFK (Configured - Not Deployed on Production)"]
-            ECS["ECS JSON stdout (trace.id)"]
-            Fluentd["Fluentd Forwarder"] -.-> ES[("Elasticsearch")] -.-> Kibana["Kibana (127.0.0.1:5601)"]
-            ECS -.->|"deferred (RAM limit)"| Fluentd
-        end
-    end
-```
+Sơ đồ tổng quan và riêng Monitoring/Logging được tách theo chiều dọc để trình chiếu tại [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md).
 
 ---
 
 ## 1. Mục tiêu & Kiến trúc hệ thống
 
 - **Mục tiêu nghiệp vụ:** Mô phỏng luồng đặt hàng 6 bước xuyên nhiều microservice, có cơ chế bù trừ hoàn tiền/trả kho khi bị từ chối vận chuyển.
-- **Mục tiêu kỹ thuật:** Vận hành an toàn trên Production (không mở cổng DB/service ra Internet), tự động build/test/push image qua CI/CD, quan sát trạng thái bằng Prometheus/Grafana và truy vết request bằng `trace.id` chuẩn ECS JSON.
+- **Mục tiêu kỹ thuật:** Vận hành an toàn trên Production (không mở cổng DB/service ra Internet), tự động build/test/push image qua CI/CD, quan sát trạng thái bằng Prometheus/Grafana và correlation log bằng `trace.id` trong ECS JSON. Đây không phải OpenTelemetry distributed tracing.
 - **Công nghệ:** Java 21, Spring Boot 3.5.16, Maven 3.9.11, PostgreSQL 17.7, React 19 + Vite 7 + Nginx, Docker Compose v2, GitHub Actions, GHCR, Cloudflare Tunnel (`cloudflared 2026.12.0`), Prometheus v3.16.0, Grafana 13.3.1, Node Exporter v1.8.2; EFK đã chuẩn bị cấu hình, chưa triển khai trên Production (Fluentd + Elasticsearch 8.19.0 + Kibana 8.19.0).
 
 ## 2. Microservices & Database Architecture
@@ -271,7 +224,7 @@ sudo journalctl -u cloudflared-minimart -n 30 --no-pager
 
 ## 8. Monitoring, Logging & Incident Analysis
 
-- **Prometheus & Grafana (Đang hoạt động trên Production):** Prometheus scrape `/actuator/prometheus` của Gateway, 4 microservice và `node-exporter` (**7/7 targets `UP`**). Grafana tự động provision datasource `minimart-prometheus` và dashboard 7 panel (`MiniMart Service Overview`). Truy cập an toàn qua SSH port forwarding (chi tiết xem [docs/MONITORING.md](docs/MONITORING.md)):
+- **Prometheus & Grafana (Đang hoạt động trên Production):** Prometheus có 7 scrape targets: **6 target ứng dụng/host** gồm Gateway, 4 microservice và Node Exporter; **1 target Prometheus self-scrape** (`prometheus:9090`). Tài liệu vận hành đã ghi nhận **7/7 targets `UP`**. Grafana truy vấn Prometheus qua datasource `minimart-prometheus` để hiển thị dashboard 7 panel (`MiniMart Service Overview`). Truy cập an toàn qua SSH port forwarding (chi tiết xem [docs/MONITORING.md](docs/MONITORING.md)):
   ```powershell
   ssh -i "<PATH_TO_PEM>" -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <SSH_USER>@<EC2_PUBLIC_IP>
   ```

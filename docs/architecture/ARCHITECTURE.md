@@ -1,87 +1,93 @@
 # MiniMart System Architecture
 
-Sơ đồ dưới đây phản ánh **kiến trúc thực tế** dựa trên các file Compose trong repository (`deploy/docker-compose.prod.yml`, `deploy/monitoring.prod.yml`, `deploy/logging.prod.yml`, `deploy/prometheus/prometheus.yml`) và trạng thái vận hành hiện tại trên AWS EC2 (`t3.small`, 2 vCPU, 2 GiB RAM + 2 GiB Swap, commit `ec1dd9a`).
+Sơ đồ này tóm tắt kiến trúc theo cấu hình Docker Compose trong repository. Các thành phần monitoring được cấu hình riêng trong `deploy/monitoring.prod.yml`; EFK được cấu hình trong `deploy/logging.prod.yml` nhưng hiện không chạy trên Production theo hồ sơ vận hành trong README.
+
+## Tổng quan ứng dụng
 
 ```mermaid
-flowchart LR
-    User["Internet / User Browser"] -->|"HTTPS public endpoint (URL redacted)"| CF["Cloudflare Quick Tunnel (cloudflared-minimart)"]
-
-    subgraph ec2["AWS EC2 Production (Ubuntu 24.04 - Loopback & Internal Only)"]
-        CF -->|"HTTP 127.0.0.1:8080"| Frontend["Nginx Frontend (minimart-frontend-1)"]
-
-        subgraph edge["Docker Network: minimart_edge"]
-            Frontend -->|"/api/** (HTTP)"| Gateway["API Gateway (minimart-gateway-1 :8080)"]
-        end
-
-        subgraph backend["Docker Network: minimart_backend (internal: true)"]
-            Gateway -->|"X-Trace-Id"| Catalog["Catalog Service (:8080)"]
-            Gateway -->|"X-Trace-Id"| Customer["Customer Service (:8080)"]
-            Gateway -->|"X-Trace-Id"| Order["Order Service (:8080)"]
-            Gateway -->|"X-Trace-Id"| Shipping["Shipping Service (:8080)"]
-
-            Order -->|"1. Reserve / Release (X-Trace-Id)"| Catalog
-            Order -->|"2. Debit / Refund (X-Trace-Id)"| Customer
-            Order -->|"3. Create Shipment (X-Trace-Id)"| Shipping
-
-            PG[("PostgreSQL 17.7 (minimart-postgres-1 :5432)")]
-            Catalog -->|"role: catalog"| DB1[("minimart_catalog_db")]
-            Customer -->|"role: customer"| DB2[("minimart_customer_db")]
-            Order -->|"role: orders"| DB3[("minimart_order_db")]
-            Shipping -->|"role: shipping"| DB4[("minimart_shipping_db")]
-            AdminRole["PostgreSQL role: minimart_admin (admin role, not a 5th business DB)"]
-            PG --- DB1
-            PG --- DB2
-            PG --- DB3
-            PG --- DB4
-            PG --- AdminRole
-        end
-
-        subgraph monitoring["Docker Network: minimart_monitoring (Active - SSH Tunnel Only)"]
-            Prom["Prometheus v3.16.0 (127.0.0.1:9090)"]
-            Graf["Grafana 13.3.1 (127.0.0.1:3000)"]
-            NodeExp["Node Exporter v1.8.2 (:9100)"]
-            Graf -->|"PromQL"| Prom
-            Prom -->|"Host Metrics"| NodeExp
-        end
-
-        Prom -->|"/actuator/prometheus (15s)"| Gateway
-        Prom -->|"/actuator/prometheus"| Catalog
-        Prom -->|"/actuator/prometheus"| Customer
-        Prom -->|"/actuator/prometheus"| Order
-        Prom -->|"/actuator/prometheus"| Shipping
-
-        subgraph prodlogs["Production Logging (Active)"]
-            ECS["Docker stdout / ECS JSON (view via docker logs, trace.id)"]
-        end
-
-        Gateway -->|"ECS JSON"| ECS
-        Catalog -->|"ECS JSON"| ECS
-        Customer -->|"ECS JSON"| ECS
-        Order -->|"ECS JSON"| ECS
-        Shipping -->|"ECS JSON"| ECS
-
-        subgraph efk["EFK Stack (Configured in logging.prod.yml - Not Deployed on Production)"]
-            Fluentd["Fluentd Forwarder (prepared, not running)"]
-            ES[("Elasticsearch 8.19.0 (prepared, not running)")]
-            Kibana["Kibana 8.19.0 (127.0.0.1:5601, not running)"]
-            Fluentd -.->|"minimart-* (not active)"| ES
-            Kibana -.-> ES
-        end
-
-        ECS -.->|"fluentd driver (configured, not deployed on Prod)"| Fluentd
+flowchart TB
+    subgraph access["1. User Access"]
+        U[User] --> CF[Cloudflare Quick Tunnel<br/>cloudflared trên EC2]
     end
 
-    Admin["DevOps / Admin"] -.->|"SSH -L 3000:127.0.0.1:3000"| Graf
-    Admin -.->|"SSH -L 9090:127.0.0.1:9090"| Prom
+    subgraph app["2. Application"]
+        FE[React / Vite<br/>Nginx] -->|/api| GW[Spring Boot API Gateway]
+    end
+
+    subgraph services["3. Business Microservices"]
+        direction TB
+        CAT[Catalog Service]
+        CUS[Customer Service]
+        ORD[Order Service]
+        SHIP[Shipping Service]
+        ORD -->|reserve / release| CAT
+        ORD -->|debit / refund| CUS
+        ORD -->|create shipment| SHIP
+    end
+
+    subgraph db["4. Database"]
+        PG[(PostgreSQL<br/>4 logical databases)]
+    end
+
+    CF -->|HTTP to 127.0.0.1:8080| FE
+    GW --> CAT
+    GW --> CUS
+    GW --> ORD
+    GW --> SHIP
+    CAT -->|catalog DB| PG
+    CUS -->|customer DB| PG
+    ORD -->|order DB| PG
+    SHIP -->|shipping DB| PG
+
+    classDef access fill:#e8eefc,stroke:#4466aa,color:#172554
+    classDef application fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef business fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef database fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class U,CF access
+    class FE,GW application
+    class CAT,CUS,ORD,SHIP business
+    class PG database
 ```
 
-## Phân tách mạng và trạng thái triển khai
+## 5–6. Monitoring và centralized logging
 
-| Lớp / Mạng | Thành phần | Phơi bày cổng | Trạng thái trên Production |
-|---|---|---|---|
-| **Public Access** | `cloudflared-minimart` (systemd) | HTTPS public endpoint (URL redacted) | **Active** |
-| **Edge** (`minimart_edge`) | `frontend` (Nginx), `gateway` | `127.0.0.1:8080` (chỉ loopback) | **Active** |
-| **Backend** (`minimart_backend`, `internal: true`) | 4 microservices + `postgres` (4 DB nghiệp vụ + role `minimart_admin`) | Không mở ra host/Internet | **Active** |
-| **Monitoring** (`minimart_monitoring` + `backend`) | `prometheus`, `grafana`, `node-exporter` | `127.0.0.1:9090`, `127.0.0.1:3000` (qua SSH tunnel) | **Active (7/7 targets UP)** |
-| **Production Logging** | Docker `stdout` (ECS JSON + `trace.id`) | Xem qua `docker logs` | **Active** |
-| **EFK Stack** (`logging-ingest`, `logging-data`, `logging-ui`) | `fluentd`, `elasticsearch`, `kibana` | `127.0.0.1:5601` (cấu hình sẵn trong `deploy/logging.prod.yml`) | **Not Deployed** (giới hạn 1.9 GiB RAM trên EC2) |
+```mermaid
+flowchart TB
+    subgraph monitoring["5. Monitoring — cấu hình production"]
+        direction TB
+        PROM[Prometheus] -->|scrape /actuator/prometheus| APP[Gateway + 4 microservices]
+        PROM -->|scrape /metrics| NODE[Node Exporter]
+        PROM -->|self-scrape :9090| PROM
+        GRAF[Grafana] -->|PromQL queries| PROM
+    end
+
+    subgraph logging["6. Centralized Logging — cấu hình sẵn, chưa chạy trên Production"]
+        direction TB
+        APPLOG[5 ứng dụng<br/>ECS JSON trên stdout] -.->|Docker Fluentd logging driver| FLUENT[Fluentd]
+        FLUENT -->|parse ECS, index| ES[(Elasticsearch)]
+        KIB[Kibana] -->|search| ES
+    end
+
+    classDef monitoringStyle fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef loggingStyle fill:#fce7f3,stroke:#db2777,color:#831843
+    class APP,NODE,PROM,GRAF monitoringStyle
+    class APPLOG,FLUENT,ES,KIB loggingStyle
+```
+
+`deploy/prometheus/prometheus.yml` cấu hình **7 scrape targets**: 6 target ứng dụng/host (Gateway, bốn service nghiệp vụ và Node Exporter) cùng 1 target Prometheus self-scrape. Prometheus chủ động scrape metrics từ các target; Grafana gửi truy vấn PromQL tới Prometheus để dựng dashboard. `deploy/monitoring.prod.yml` bind Prometheus/Grafana vào loopback; README ghi nhận trạng thái vận hành trước đó là 7/7 targets UP. Cấu hình không thay thế việc xác minh trạng thái trực tiếp trong buổi demo.
+
+Logging path thể hiện cấu hình trong overlay: Docker Fluentd logging driver chuyển stdout của năm ứng dụng tới Fluentd; Fluentd parse ECS JSON và ghi Elasticsearch; Kibana truy vấn Elasticsearch. Overlay EFK chưa được bật trên EC2 Production theo README. Các ứng dụng vẫn phát ECS JSON ra stdout, xem được bằng `docker logs`.
+
+`trace.id` là correlation ID được `TraceFilter` truyền trong header và ghi vào log ECS. Đây không phải OpenTelemetry distributed tracing. Sơ đồ chỉ thể hiện các lời gọi service và kết nối database có trong cấu hình/source; bốn service dùng bốn logical database riêng trong cùng PostgreSQL container.
+
+## Trạng thái và bằng chứng
+
+| Hạng mục | Được cấu hình | Trạng thái được ghi nhận |
+|---|---|---|
+| Application / PostgreSQL | `deploy/docker-compose.prod.yml` | Production dùng image GHCR; backend network là internal, frontend bind loopback |
+| Monitoring | `deploy/monitoring.prod.yml`, `deploy/prometheus/prometheus.yml` | README ghi nhận 7/7 targets UP; xác minh lại khi demo |
+| Application logs | Spring Boot ECS JSON ra stdout | Xem qua `docker logs`; log local smoke trong báo cáo không phải log Kibana/production |
+| Centralized logging | `deploy/logging.prod.yml`, `deploy/fluentd/fluent.conf` | Chưa chạy trên Production theo README; không tuyên bố có bằng chứng Kibana |
+| Correlation | `X-Trace-Id` / ECS `trace.id` | Correlation giữa log; không phải OpenTelemetry tracing |
+
+Tài liệu vận hành chi tiết: [Monitoring](../MONITORING.md), [Logging / EFK](../LOGGING.md), [demo trực tiếp](../DEMO_SCRIPT.md).
