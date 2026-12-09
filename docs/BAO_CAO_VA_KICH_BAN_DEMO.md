@@ -2,54 +2,7 @@
 
 ## Sơ đồ kiến trúc tổng thể
 
-```mermaid
-flowchart TB
-    subgraph access["1. User Access"]
-        U[User] --> CF[Cloudflare Quick Tunnel<br/>cloudflared trên EC2]
-    end
-    subgraph app["2. Application"]
-        FE[React / Vite<br/>Nginx] -->|/api| GW[Spring Boot API Gateway]
-    end
-    subgraph services["3. Business Microservices"]
-        direction TB
-        CAT[Catalog Service]
-        CUS[Customer Service]
-        ORD[Order Service]
-        SHIP[Shipping Service]
-        ORD -->|reserve / release| CAT
-        ORD -->|debit / refund| CUS
-        ORD -->|create shipment| SHIP
-    end
-    subgraph data["4. Database"]
-        PG[(PostgreSQL<br/>4 logical databases)]
-    end
-    CF -->|HTTP to 127.0.0.1:8080| FE
-    GW --> CAT
-    GW --> CUS
-    GW --> ORD
-    GW --> SHIP
-    CAT -->|catalog DB| PG
-    CUS -->|customer DB| PG
-    ORD -->|order DB| PG
-    SHIP -->|shipping DB| PG
-```
-
-```mermaid
-flowchart TB
-    subgraph monitoring["5. Monitoring — configured"]
-        direction TB
-        APP[Gateway + 4 microservices] -->|/actuator/prometheus| PROM[Prometheus]
-        NODE[Node Exporter] -->|host metrics| PROM
-        PROM -->|PromQL| GRAF[Grafana]
-    end
-    subgraph logging["6. Centralized Logging — configured, not active on Production"]
-        APPLOG[5 apps<br/>ECS JSON stdout] -.->|Docker Fluentd logging driver| FLUENT[Fluentd]
-        FLUENT -->|parse ECS, index| ES[(Elasticsearch)]
-        KIB[Kibana] -->|search| ES
-    end
-```
-
-`trace.id` là correlation ID được ghi vào ECS logs để đối chiếu log giữa các service, không phải OpenTelemetry distributed tracing. Cấu hình EFK tồn tại trong Compose nhưng hiện chưa chạy trên Production. Chi tiết và trạng thái từng thành phần: [sơ đồ kiến trúc](architecture/ARCHITECTURE.md), [Monitoring](MONITORING.md), [Logging / EFK](LOGGING.md).
+Báo cáo dùng sơ đồ kiến trúc tổng thể duy nhất tại [docs/architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md), gồm application, database, monitoring và logging. `trace.id` trong ECS log là correlation ID, không phải OpenTelemetry distributed tracing. EFK là luồng đã cấu hình; repository hiện không ghi nhận Fluentd, Elasticsearch hoặc Kibana đang chạy trên Production.
 
 **Phạm vi bằng chứng:** log ứng dụng của smoke test cục bộ/H2 ngày 20/11/2026, UTC. Đây không phải log Kibana hoặc log production. URL Cloudflare, dashboard có dữ liệu và EFK đang chạy chưa được xác minh; không dùng tài liệu này để tuyên bố các hạng mục đó đã hoạt động.
 

@@ -20,7 +20,7 @@ Hệ thống bán hàng trực tuyến thu nhỏ theo kiến trúc microservices
 
 ## System Architecture
 
-Sơ đồ tổng quan và riêng Monitoring/Logging được tách theo chiều dọc để trình chiếu tại [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md).
+Sơ đồ kiến trúc tổng thể duy nhất, gồm các luồng application, database, monitoring và logging, nằm tại [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md).
 
 ---
 
